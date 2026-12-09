@@ -159,7 +159,7 @@ App.MapPost(End_Point.Read_Data, (Data_Dto Req) =>
 
         // Copy inside lock so a concurrent Write_Data cannot cause a torn read
         Payload = new byte[Slot.Data_to_read];
-        Slot.Data.AsSpan(Payload.Length).CopyTo(Payload); // aAsSpan so it writes as much needed not full buffer
+        Slot.Data.AsSpan(0, Payload.Length).CopyTo(Payload); // aAsSpan so it writes as much needed not full buffer
     }
 
     // send bytes directly
