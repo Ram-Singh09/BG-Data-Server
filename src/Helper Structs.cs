@@ -5,8 +5,10 @@ sealed record User_Slot
     public string Password = "";
     public readonly byte[] Data = [];
     public int Data_to_read = 0;
+    public readonly DateTime Created_at = DateTime.UtcNow;
 
     public const int Max_Data_Bytes = 32 * 1024; // 32 KB ceiling per user slot
+    public const int Slot_Timeout_Mins = 60;
 
     // Funcs --------------------------------
 
