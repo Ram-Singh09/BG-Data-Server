@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 
-// app setup
 var Builder = WebApplication.CreateBuilder(args);
 Builder.Services.ConfigureHttpJsonOptions(Options =>
 {
@@ -17,6 +16,24 @@ const int Max_Mem_Alloc = 1024 * 1024 * 128; // 128 MB global ceiling
 Lock Sync_lock = new();
 ConcurrentDictionary<int, User_Slot> Data_store = new();
 int Mem_allocated = 0;
+DateTime Last_cleanup = DateTime.UtcNow;
+
+static void Cleanup_Expired_Slots(ConcurrentDictionary<int, User_Slot> Data_store, ref int Mem_allocated)
+{
+    DateTime Now = DateTime.UtcNow;
+
+    foreach (var Entry in Data_store)
+    {
+        if ((Now - Entry.Value.Created_at).TotalMinutes > User_Slot.Slot_Timeout_Mins)
+        {
+            if (Data_store.Remove(Entry.Key, out User_Slot? Removed_slot) && Removed_slot is not null)
+                Mem_allocated -= Removed_slot.Data.Length;
+        }
+    }
+
+    if (Data_store.IsEmpty)
+        Mem_allocated = 0;
+}
 
 // 1. Create user: allocates exact requested bytes if total stays within Max_Mem_Alloc
 App.MapPost(End_Point.Create_User, (Create_Room_Dto Req) =>
@@ -36,6 +53,13 @@ App.MapPost(End_Point.Create_User, (Create_Room_Dto Req) =>
     int New_id;
     lock (Sync_lock)
     {
+        DateTime Now = DateTime.UtcNow;
+        if ((Now - Last_cleanup).TotalMinutes > User_Slot.Slot_Timeout_Mins)
+        {
+            Cleanup_Expired_Slots(Data_store, ref Mem_allocated);
+            Last_cleanup = Now;
+        }
+
         if (Mem_allocated + Req.Byte_count > Max_Mem_Alloc)
             return Results.StatusCode(StatusCodes.Status429TooManyRequests);
 
@@ -47,7 +71,7 @@ App.MapPost(End_Point.Create_User, (Create_Room_Dto Req) =>
     return Results.Ok(New_id);
 });
 
-// 2. Force create user: evicts existing slots until requested bytes fit within Max_Mem_Alloc
+// 2. Force create user: cleans expired slots, then evicts remaining slots until requested bytes fit
 App.MapPost(End_Point.Force_Create_User, (Force_Create_Dto Req) =>
 {
     if (!Volatile.Read(ref Is_active))
@@ -68,7 +92,13 @@ App.MapPost(End_Point.Force_Create_User, (Force_Create_Dto Req) =>
     int New_id;
     lock (Sync_lock)
     {
-        // remove old slots to make space
+        DateTime Now = DateTime.UtcNow;
+        if ((Now - Last_cleanup).TotalMinutes > User_Slot.Slot_Timeout_Mins)
+        {
+            Cleanup_Expired_Slots(Data_store, ref Mem_allocated);
+            Last_cleanup = Now;
+        }
+
         while (Mem_allocated + Req.Byte_count > Max_Mem_Alloc && Data_store.Count > 0)
         {
             int Old_id = Data_store.Keys.First();
@@ -131,7 +161,6 @@ App.MapPost(End_Point.Write_Data, (Data_Dto Req) =>
         if (Req.Data.Length > Slot.Data.Length)
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
 
-        // copy as much came directly
         Req.Data.CopyTo(Slot.Data, 0);
         Slot.Data_to_read = Req.Data.Length;
     }
